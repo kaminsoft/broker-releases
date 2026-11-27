@@ -1,7 +1,6 @@
 # broker-releases
 
-Public installers and compiled releases for the private source repository
-[`kaminsoft/broker`](https://github.com/kaminsoft/broker).
+Installers and compiled releases for Broker.
 
 ## Install
 
