@@ -17,6 +17,11 @@
   # С параметрами — без вопросов (сертификат на IP или на свой домен):
   iex "& {$(irm https://raw.githubusercontent.com/kaminsoft/broker-releases/main/deploy/install.ps1)} -Address 203.0.113.5"
 
+.EXAMPLE
+  # Из поставки: архив брокера и checksums.txt лежат рядом со скриптом.
+  # Get-Content -Encoding UTF8 — чтобы PowerShell 5.1 не прочитал кириллицу как ANSI.
+  iex "& {$(Get-Content -Raw -Encoding UTF8 .\install.ps1)} -Archive .\broker_v1.2.1_windows_amd64.zip"
+
 .NOTES
   Файл хранится в UTF-8 без BOM: BOM ломает запуск через iex (param перестаёт
   быть первой инструкцией). Кодировку при irm задаёт HTTP-заголовок. Если
@@ -27,6 +32,9 @@
 param(
     # Тег релиза брокера; latest — последний опубликованный.
     [string]$Version = 'latest',
+    # Архив брокера с диска (из поставки) вместо загрузки с GitHub; рядом должен
+    # лежать checksums.txt из того же релиза. Версия берётся из имени архива.
+    [string]$Archive,
     # Адрес для HTTPS: IP или домен. Пусто — спросить (по умолчанию внешний IP);
     # '-' — без HTTPS. -Domain оставлен как синоним для старых команд.
     [Alias('Domain')]
@@ -205,21 +213,39 @@ try {
     # ---------------------------------------------------------------------
     Step 'Брокер: загрузка релиза'
 
-    if ($Version -eq 'latest') {
+    if ($Archive) {
+        # Версия — из имени архива: broker_v1.2.1_windows_amd64.zip → v1.2.1.
+        if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) { throw "архив $Archive не найден" }
+        $Archive = (Resolve-Path -LiteralPath $Archive).Path
+        $archiveName = Split-Path $Archive -Leaf
+        if ($archiveName -notmatch '^broker_(v\d[^_]*)_windows_amd64\.zip$') {
+            throw "архив $archiveName не подходит: нужен broker_vX.Y.Z_windows_amd64.zip"
+        }
+        if ($Version -ne 'latest' -and $Version -ne $Matches[1]) { throw "-Version $Version не совпадает с версией архива $($Matches[1])" }
+        $Version = $Matches[1]
+        $archiveSums = Join-Path (Split-Path $Archive -Parent) 'checksums.txt'
+        if (-not (Test-Path -LiteralPath $archiveSums)) { throw 'рядом с архивом нет checksums.txt: без него нельзя проверить, что архив не повреждён' }
+    } elseif ($Version -eq 'latest') {
         $Version = (Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing).tag_name
     }
     Ok "версия $Version"
 
     $zipName = "broker_${Version}_windows_amd64.zip"
-    $base = "https://github.com/$Repo/releases/download/$Version"
     $zip = Join-Path $tmp $zipName
     $sums = Join-Path $tmp 'checksums.txt'
-    try {
-        Get-Download "$base/$zipName" $zip
-    } catch {
-        throw "в релизе $Version нет сборки под Windows ($zipName). Выпустите версию, собранную с windows/amd64."
+    if ($Archive) {
+        Info "архив из поставки: $Archive"
+        Copy-Item -LiteralPath $Archive -Destination $zip -Force
+        Copy-Item -LiteralPath $archiveSums -Destination $sums -Force
+    } else {
+        $base = "https://github.com/$Repo/releases/download/$Version"
+        try {
+            Get-Download "$base/$zipName" $zip
+        } catch {
+            throw "в релизе $Version нет сборки под Windows ($zipName). Выпустите версию, собранную с windows/amd64."
+        }
+        Get-Download "$base/checksums.txt" $sums
     }
-    Get-Download "$base/checksums.txt" $sums
     Assert-Checksum $zip $sums 'SHA256'
 
     if ($existing -and $existing.Status -ne 'Stopped') {

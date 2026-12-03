@@ -7,6 +7,9 @@
 # С параметрами — без вопросов:
 #   curl -fsSL .../install.sh | sudo bash -s -- --mode docker --address 203.0.113.5
 #
+# Из поставки (архив брокера лежит рядом, GitHub для брокера не нужен):
+#   sudo bash install.sh --archive broker_v1.2.1_linux_amd64.tar.gz
+#
 # Если на машине работает Docker, скрипт спросит, как ставить:
 #   docker — PostgreSQL, брокер и Caddy в docker compose;
 #   native — PostgreSQL 16 из пакетов (apt/dnf на Linux, Homebrew на macOS),
@@ -27,7 +30,9 @@ usage() {
 Параметры:
   --mode M          docker или native; по умолчанию спросит, если есть Docker
   --address A       IP или домен для HTTPS; '-' — без HTTPS; по умолчанию спросит
-  --version V       версия брокера, например v1.1.0; по умолчанию последняя
+  --version V       версия брокера, например v1.2.1; по умолчанию последняя
+  --archive F       архив брокера с диска (из поставки) вместо загрузки с GitHub;
+                    рядом должен лежать checksums.txt из того же релиза
   --port N          локальный порт брокера; по умолчанию 8080
   --database-url U  свой PostgreSQL вместо установки (только native)
 EOF
@@ -40,6 +45,7 @@ PG_MAJOR=16
 MODE=
 ADDRESS=
 VERSION=latest
+ARCHIVE=
 PORT=8080
 DATABASE_URL_ARG=
 while [ $# -gt 0 ]; do
@@ -47,6 +53,7 @@ while [ $# -gt 0 ]; do
 	--mode) MODE=${2:?"$1: нужно значение"}; shift 2 ;;
 	--address | --domain) ADDRESS=${2:?"$1: нужно значение"}; shift 2 ;;
 	--version) VERSION=${2:?"$1: нужно значение"}; shift 2 ;;
+	--archive) ARCHIVE=${2:?"$1: нужно значение"}; shift 2 ;;
 	--port) PORT=${2:?"$1: нужно значение"}; shift 2 ;;
 	--database-url) DATABASE_URL_ARG=${2:?"$1: нужно значение"}; shift 2 ;;
 	-h | --help) usage; exit 0 ;;
@@ -150,14 +157,23 @@ go_arch() {
 	esac
 }
 
-# Скачивает бинарь брокера из релиза, проверяет и кладёт в $3.
+# Берёт бинарь брокера (из релиза на GitHub или из --archive), проверяет
+# контрольную сумму и кладёт в $3.
 fetch_broker() {
 	local os=$1 arch=$2 dest=$3
 	local name="broker_${VERSION}_${os}_${arch}.tar.gz"
-	local base="https://github.com/$REPO/releases/download/$VERSION"
-	download "$base/$name" "$TMP/$name" ||
-		die "в релизе $VERSION нет сборки $os/$arch ($name)"
-	download "$base/checksums.txt" "$TMP/checksums.txt"
+	if [ -n "$ARCHIVE" ]; then
+		[ "$(basename "$ARCHIVE")" = "$name" ] ||
+			die "архив $(basename "$ARCHIVE") не подходит для этой машины: нужен $name"
+		info "архив из поставки: $ARCHIVE"
+		cp "$ARCHIVE" "$TMP/$name"
+		cp "$(dirname "$ARCHIVE")/checksums.txt" "$TMP/checksums.txt"
+	else
+		local base="https://github.com/$REPO/releases/download/$VERSION"
+		download "$base/$name" "$TMP/$name" ||
+			die "в релизе $VERSION нет сборки $os/$arch ($name)"
+		download "$base/checksums.txt" "$TMP/checksums.txt"
+	fi
 	verify_checksum "$TMP/$name" "$TMP/checksums.txt" 256
 	mkdir -p "$TMP/broker-$os-$arch" "$(dirname "$dest")"
 	tar -xzf "$TMP/$name" -C "$TMP/broker-$os-$arch"
@@ -788,7 +804,19 @@ main() {
 		fi
 	fi
 
-	if [ "$VERSION" = latest ]; then
+	if [ -n "$ARCHIVE" ]; then
+		# Версия — из имени архива: broker_v1.2.1_linux_amd64.tar.gz → v1.2.1.
+		[ -f "$ARCHIVE" ] || die "архив $ARCHIVE не найден"
+		ARCHIVE="$(cd "$(dirname "$ARCHIVE")" && pwd)/$(basename "$ARCHIVE")"
+		[ -f "$(dirname "$ARCHIVE")/checksums.txt" ] ||
+			die "рядом с архивом нет checksums.txt: без него нельзя проверить, что архив не повреждён"
+		archive_version=$(basename "$ARCHIVE" | sed -n 's/^broker_\(v[0-9][^_]*\)_[a-z]*_[a-z0-9]*\.tar\.gz$/\1/p')
+		[ -n "$archive_version" ] || die "имя $(basename "$ARCHIVE") не похоже на архив брокера (broker_vX.Y.Z_<система>_<архитектура>.tar.gz)"
+		if [ "$VERSION" != latest ] && [ "$VERSION" != "$archive_version" ]; then
+			die "--version $VERSION не совпадает с версией архива $archive_version"
+		fi
+		VERSION=$archive_version
+	elif [ "$VERSION" = latest ]; then
 		VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")
 		VERSION=${VERSION##*/}
 		case "$VERSION" in v[0-9]*) ;; *) die 'не удалось определить последнюю версию брокера' ;; esac
